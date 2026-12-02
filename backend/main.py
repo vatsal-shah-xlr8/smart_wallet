@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -14,12 +15,15 @@ MAX_PAISE = 2**53 - 1
 IdempotencyKey = Annotated[
     str | None, Header(min_length=1, max_length=128, pattern=r"^[!-~]+$")
 ]
+AccountName = Annotated[str, Field(pattern=r"^w-[0-9a-f]{8}$")]
+AccountRef = UUID | AccountName
 DEFAULT_DB = Path(__file__).with_name("wallet.sqlite3")
 Connection = sqlite3.Connection | turso_serverless.Connection
 
 
 class Account(BaseModel):
     id: UUID
+    name: str
     balance_paise: int
 
 
@@ -28,8 +32,8 @@ class Deposit(BaseModel):
 
 
 class Transfer(Deposit):
-    from_account_id: UUID
-    to_account_id: UUID
+    from_account_id: AccountRef
+    to_account_id: AccountRef
 
 
 class TransferResult(BaseModel):
@@ -79,7 +83,7 @@ class WalletStore:
                 raise
 
     def initialize(self) -> None:
-        with self.connect() as db:
+        with self.write() as db:
             db.execute(
                 f"""CREATE TABLE IF NOT EXISTS accounts (
                     id TEXT PRIMARY KEY NOT NULL,
@@ -97,8 +101,41 @@ class WalletStore:
                 ) STRICT"""
             )
 
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS account_names (
+                    account_id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT UNIQUE NOT NULL
+                ) STRICT"""
+            )
+            unnamed = db.execute(
+                """SELECT id FROM accounts
+                   WHERE id NOT IN (SELECT account_id FROM account_names)"""
+            ).fetchall()
+            for (account_id,) in unnamed:
+                self.assign_name(db, account_id)
+
     @staticmethod
-    def replay(db: Connection, operation: str, key: str, payload: str) -> str | None:
+    def assign_name(db: Connection, account_id: str) -> str:
+        while True:
+            name = "w-" + uuid4().hex[:8]
+            if db.execute("SELECT 1 FROM account_names WHERE name = ?", (name,)).fetchone():
+                continue
+            db.execute("INSERT INTO account_names VALUES (?, ?)", (account_id, name))
+            return name
+
+    @staticmethod
+    def resolve(db: Connection, reference: AccountRef) -> UUID:
+        if isinstance(reference, UUID):
+            return reference
+        row = db.execute(
+            "SELECT account_id FROM account_names WHERE name = ?", (reference,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Account not found")
+        return UUID(row[0])
+
+    @staticmethod
+    def replay(db: Connection, operation: str, key: str, payload: str) -> dict | None:
         row = db.execute(
             "SELECT operation, request, response FROM idempotency WHERE key = ?",
             (key,),
@@ -107,7 +144,12 @@ class WalletStore:
             return None
         if (row[0], row[1]) != (operation, payload):
             raise HTTPException(409, "Idempotency key already used for a different request")
-        return row[2]
+        result = json.loads(row[2])
+        accounts = result.values() if operation == "transfer" else (result,)
+        for account in accounts:
+            if "name" not in account:
+                account["name"] = WalletStore.read(db, UUID(account["id"])).name
+        return result
 
     @staticmethod
     def record(db: Connection, operation: str, key: str, payload: str, result: BaseModel) -> None:
@@ -119,11 +161,13 @@ class WalletStore:
     @staticmethod
     def read(db: Connection, account_id: UUID) -> Account:
         row = db.execute(
-            "SELECT balance_paise FROM accounts WHERE id = ?", (str(account_id),)
+            """SELECT a.balance_paise, n.name FROM accounts AS a
+               JOIN account_names AS n ON n.account_id = a.id WHERE a.id = ?""",
+            (str(account_id),),
         ).fetchone()
         if row is None:
             raise HTTPException(404, "Account not found")
-        return Account(id=account_id, balance_paise=row[0])
+        return Account(id=account_id, balance_paise=row[0], name=row[1])
 
     @staticmethod
     def update(db: Connection, account: Account, balance: int) -> Account:
@@ -131,7 +175,7 @@ class WalletStore:
             "UPDATE accounts SET balance_paise = ? WHERE id = ?",
             (balance, str(account.id)),
         )
-        return Account(id=account.id, balance_paise=balance)
+        return account.model_copy(update={"balance_paise": balance})
 
     @classmethod
     def credit(cls, db: Connection, account: Account, amount: int) -> Account:
@@ -164,32 +208,35 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/accounts", status_code=201)
     def create_account(idempotency_key: IdempotencyKey = None) -> Account:
-        account = Account(id=uuid4(), balance_paise=0)
         with store.write() as db:
             if idempotency_key is not None:
                 replay = store.replay(db, "create", idempotency_key, "")
                 if replay is not None:
-                    return Account.model_validate_json(replay)
-            db.execute("INSERT INTO accounts VALUES (?, 0)", (str(account.id),))
+                    return Account.model_validate(replay)
+            account_id = uuid4()
+            db.execute("INSERT INTO accounts VALUES (?, 0)", (str(account_id),))
+            name = store.assign_name(db, str(account_id))
+            account = Account(id=account_id, name=name, balance_paise=0)
             if idempotency_key is not None:
                 store.record(db, "create", idempotency_key, "", account)
         return account
 
     @app.get("/api/accounts/{account_id}")
-    def get_balance(account_id: UUID) -> Account:
+    def get_balance(account_id: AccountRef) -> Account:
         with store.connect() as db:
-            return store.read(db, account_id)
+            return store.read(db, store.resolve(db, account_id))
 
     @app.post("/api/accounts/{account_id}/deposits")
     def deposit(
-        account_id: UUID, request: Deposit, idempotency_key: IdempotencyKey = None
+        account_id: AccountRef, request: Deposit, idempotency_key: IdempotencyKey = None
     ) -> Account:
-        payload = f"{account_id}:{request.amount_paise}"
         with store.write() as db:
+            account_id = store.resolve(db, account_id)
+            payload = f"{account_id}:{request.amount_paise}"
             if idempotency_key is not None:
                 replay = store.replay(db, "deposit", idempotency_key, payload)
                 if replay is not None:
-                    return Account.model_validate_json(replay)
+                    return Account.model_validate(replay)
             account = store.read(db, account_id)
             result = store.credit(db, account, request.amount_paise)
             if idempotency_key is not None:
@@ -201,14 +248,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if request.from_account_id == request.to_account_id:
             raise HTTPException(422, "Source and destination must be different accounts")
 
-        payload = request.model_dump_json()
         with store.write() as db:
+            source_id = store.resolve(db, request.from_account_id)
+            destination_id = store.resolve(db, request.to_account_id)
+            if source_id == destination_id:
+                raise HTTPException(422, "Source and destination must be different accounts")
+
+            payload = request.model_copy(update={
+                "from_account_id": source_id, "to_account_id": destination_id
+            }).model_dump_json()
             if idempotency_key is not None:
                 replay = store.replay(db, "transfer", idempotency_key, payload)
                 if replay is not None:
-                    return TransferResult.model_validate_json(replay)
-            source = store.read(db, request.from_account_id)
-            destination = store.read(db, request.to_account_id)
+                    return TransferResult.model_validate(replay)
+            source = store.read(db, source_id)
+            destination = store.read(db, destination_id)
             remaining = source.balance_paise - request.amount_paise
             if remaining < 0:
                 raise HTTPException(409, "Insufficient funds")

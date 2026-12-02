@@ -33,7 +33,7 @@ function amountPaise(value) {
   return amount;
 }
 
-function WalletAction({ title, button, success, onResult, prepare, children }) {
+function WalletAction({ title, button, success, onResult, prepare, clearOnChange, children }) {
   const pendingKeys = useRef(new Map());
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -62,8 +62,8 @@ function WalletAction({ title, button, success, onResult, prepare, children }) {
       }
       const result = await request(path, options);
       pendingKeys.current.delete(fingerprint);
-      onResult(result);
-      setFeedback({ message: success });
+      onResult?.(result);
+      setFeedback({ message: typeof success === 'function' ? success(result) : success });
     } catch (error) {
       if (!error.uncertain) pendingKeys.current.delete(fingerprint);
       setFeedback({ message: error.message, error: true });
@@ -76,7 +76,7 @@ function WalletAction({ title, button, success, onResult, prepare, children }) {
   return (
     <section className="action">
       <h2>{title}</h2>
-      <form onSubmit={submit}>
+      <form onSubmit={submit} onChange={clearOnChange ? () => setFeedback(null) : undefined}>
         <fieldset disabled={busy}>
           {children}
           <button type="submit">{busy ? 'Working…' : button}</button>
@@ -91,10 +91,10 @@ function WalletAction({ title, button, success, onResult, prepare, children }) {
   );
 }
 
-function AccountField({ label = 'Account ID', name = 'account' }) {
+function AccountField({ label = 'Account name', name = 'account' }) {
   return (
     <label>{label}
-      <input name={name} list="account-ids" required autoComplete="off" spellCheck="false" />
+      <input name={name} list="account-names" required autoComplete="off" spellCheck="false" />
     </label>
   );
 }
@@ -107,17 +107,14 @@ function AmountField() {
   );
 }
 
-const accountId = (data, field = 'account') => data.get(field).trim().toLowerCase();
-const accountPath = (data) => '/api/accounts/' + encodeURIComponent(accountId(data));
+const accountName = (data, field = 'account') => data.get(field).trim().toLowerCase();
+const accountPath = (data) => '/api/accounts/' + encodeURIComponent(accountName(data));
 const formatPaise = new Intl.NumberFormat('en-IN');
 
 function App() {
-  const [accounts, setAccounts] = useState({});
-  function showAccounts(...updated) {
-    setAccounts((current) => ({
-      ...current,
-      ...Object.fromEntries(updated.map((account) => [account.id, account])),
-    }));
+  const [names, setNames] = useState([]);
+  function rememberAccount({ name }) {
+    setNames((current) => current.includes(name) ? current : [...current, name]);
   }
 
   return (
@@ -129,35 +126,23 @@ function App() {
         </div>
       </header>
       <main className="shell">
-        <section className="balances" aria-labelledby="balances-title">
-          <h2 id="balances-title">Balances</h2>
-          <div aria-live="polite">
-            {Object.keys(accounts).length ? (
-              <ul>
-                {Object.values(accounts).map(({ id, balance_paise }) => (
-                  <li key={id}><code>{id}</code><strong>{formatPaise.format(balance_paise)} paise</strong></li>
-                ))}
-              </ul>
-            ) : <p>Create an account or look up an existing account ID.</p>}
-          </div>
-        </section>
-
-        <datalist id="account-ids">
-          {Object.keys(accounts).map((id) => <option key={id} value={id} />)}
+        <datalist id="account-names">
+          {names.map((name) => <option key={name} value={name} />)}
         </datalist>
 
         <div className="actions">
-          <WalletAction title="Create account" button="Create account" success="Account created."
-            prepare={() => ({ path: '/api/accounts' })} onResult={showAccounts} />
-          <WalletAction title="Read balance" button="Read balance" success="Balance updated."
-            prepare={(data) => ({ path: accountPath(data), post: false })} onResult={showAccounts}>
+          <WalletAction title="Create account" button="Create account" success={({ name }) => `Account created: ${name}`}
+            prepare={() => ({ path: '/api/accounts' })} onResult={rememberAccount} />
+          <WalletAction title="Read balance" button="Read balance" clearOnChange
+            success={({ name, balance_paise }) => `${name}: ${formatPaise.format(balance_paise)} paise`}
+            prepare={(data) => ({ path: accountPath(data), post: false })} onResult={rememberAccount}>
             <AccountField />
           </WalletAction>
           <WalletAction title="Deposit" button="Deposit" success="Deposit complete."
             prepare={(data) => ({
               path: accountPath(data) + '/deposits',
               body: { amount_paise: amountPaise(data.get('amount')) },
-            })} onResult={showAccounts}>
+            })}>
             <AccountField />
             <AmountField />
           </WalletAction>
@@ -165,13 +150,13 @@ function App() {
             prepare={(data) => ({
               path: '/api/transfers',
               body: {
-                from_account_id: accountId(data, 'from'),
-                to_account_id: accountId(data, 'to'),
+                from_account_id: accountName(data, 'from'),
+                to_account_id: accountName(data, 'to'),
                 amount_paise: amountPaise(data.get('amount')),
               },
-            })} onResult={({ from_account, to_account }) => showAccounts(from_account, to_account)}>
-            <AccountField label="From account ID" name="from" />
-            <AccountField label="To account ID" name="to" />
+            })}>
+            <AccountField label="From account name" name="from" />
+            <AccountField label="To account name" name="to" />
             <AmountField />
           </WalletAction>
         </div>

@@ -13,24 +13,12 @@ h1, h2 { margin: 0; line-height: 1.25; }
 h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.035em; }
 h2 { font-size: 1.3rem; }
 main { padding: 1.5rem 0 3rem; }
-.balances, .action {
+.action {
   background: #fff;
   border: 1px solid #cbd8e2;
   border-radius: .85rem;
   padding: 1.25rem;
 }
-.balances { margin-bottom: 1.25rem; }
-.balances p { margin-bottom: 0; color: #425971; }
-.balances ul { list-style: none; padding: 0; margin-bottom: 0; }
-.balances li {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: .3rem 1rem;
-  padding: .65rem 0;
-  border-top: 1px solid #e0e7ed;
-}
-code { overflow-wrap: anywhere; }
 .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 fieldset { display: grid; gap: .75rem; margin: .85rem 0 0; padding: 0; border: 0; min-width: 0; }
 label { display: grid; gap: .3rem; font-weight: 600; }

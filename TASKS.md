@@ -8,3 +8,4 @@
 - [ ] Verify the API against a dedicated Turso test database (deferred to hosting setup).
 - [ ] Deploy on Vercel and smoke-test the public demo (deferred to hosting setup).
 - [x] Review the submission and push to the public repository's `master` branch.
+- [x] Verify short account names, balances shown on request, and the one-command test script.

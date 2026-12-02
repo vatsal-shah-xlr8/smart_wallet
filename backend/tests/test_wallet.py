@@ -1,3 +1,5 @@
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -50,7 +52,11 @@ def test_new_accounts_have_independent_balances(client):
     assert first != second
     response = deposit(client, first, 7)
     assert response.status_code == 200
-    assert response.json() == {"id": first, "balance_paise": 7}
+    assert response.json() == {
+        "id": first,
+        "name": client.get(f"/api/accounts/{first}").json()["name"],
+        "balance_paise": 7,
+    }
     assert deposit(client, first, 3).json()["balance_paise"] == 10
     assert get_balance(client, first) == 10
     assert get_balance(client, second) == 0
@@ -63,8 +69,8 @@ def test_transfer_moves_entire_balance(client):
     response = transfer(client, source, destination, 125)
     assert response.status_code == 200
     assert response.json() == {
-        "from_account": {"id": source, "balance_paise": 0},
-        "to_account": {"id": destination, "balance_paise": 130},
+        "from_account": client.get(f"/api/accounts/{source}").json(),
+        "to_account": client.get(f"/api/accounts/{destination}").json(),
     }
     assert get_balance(client, source) == 0
     assert get_balance(client, destination) == 130
@@ -307,3 +313,50 @@ def test_vercel_development_can_use_local_sqlite(monkeypatch, tmp_path):
     with TestClient(create_app()) as client:
         account = create_account(client)
         assert get_balance(client, account) == 0
+
+
+def test_short_names_work_for_all_operations(client):
+    first, second = [client.post("/api/accounts").json() for _ in range(2)]
+    assert first["name"] != second["name"]
+    assert len(first["name"]) == 10
+    assert deposit(client, first["name"], 10).status_code == 200
+    response = transfer(client, first["name"], second["name"], 4)
+    assert response.status_code == 200
+    assert client.get(f"/api/accounts/{second['name']}").json() == {
+        **second, "balance_paise": 4,
+    }
+    assert transfer(client, first["id"], first["name"], 1).status_code == 422
+
+
+def test_idempotency_accepts_name_and_uuid_for_same_account(client):
+    account = client.post("/api/accounts").json()
+    headers = {"Idempotency-Key": "alternate-reference"}
+    for reference in (account["name"], account["id"]):
+        response = client.post(
+            f"/api/accounts/{reference}/deposits", headers=headers, json={"amount_paise": 5}
+        )
+        assert response.status_code == 200
+        assert response.json()["balance_paise"] == 5
+
+
+def test_existing_database_and_replay_receive_stable_name(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    account_id = str(uuid4())
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE accounts (id TEXT PRIMARY KEY, balance_paise INTEGER)")
+        db.execute("INSERT INTO accounts VALUES (?, 8)", (account_id,))
+        db.execute(
+            """CREATE TABLE idempotency
+               (operation TEXT, key TEXT PRIMARY KEY, request TEXT, response TEXT)"""
+        )
+        db.execute(
+            "INSERT INTO idempotency VALUES ('create', 'old-key', '', ?)",
+            (json.dumps({"id": account_id, "balance_paise": 0}),),
+        )
+    with TestClient(create_app(path)) as client:
+        account = client.get(f"/api/accounts/{account_id}").json()
+        assert account["balance_paise"] == 8
+        replay = client.post("/api/accounts", headers={"Idempotency-Key": "old-key"})
+        assert replay.json() == {**account, "balance_paise": 0}
+    with TestClient(create_app(path)) as client:
+        assert client.get(f"/api/accounts/{account['name']}").json() == account
