@@ -7,4 +7,4 @@
 - [x] Generate the Graphify repository map and document setup.
 - [ ] Verify the API against a dedicated Turso test database (deferred to hosting setup).
 - [ ] Deploy on Vercel and smoke-test the public demo (deferred to hosting setup).
-- [ ] Review the submission and push to the existing public repository's master branch.
+- [x] Review the submission and push to the public repository's `master` branch.
