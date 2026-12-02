@@ -43,7 +43,11 @@ trap 'exit 143' TERM
 
 (
     cd "$root/backend"
-    exec "$python" -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+    set -- "$python" -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+    if [[ -f "$root/.env" ]]; then
+        exec uv run --no-sync --env-file "$root/.env" -- "$@"
+    fi
+    exec "$@"
 ) &
 backend_pid=$!
 node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort &

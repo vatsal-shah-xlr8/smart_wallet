@@ -295,3 +295,15 @@ def test_incomplete_remote_configuration_fails_closed(monkeypatch, production):
     with pytest.raises(RuntimeError, match="Set both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN"):
         with TestClient(create_app()):
             pytest.fail("Expected startup to fail before using a database")
+
+
+def test_vercel_development_can_use_local_sqlite(monkeypatch, tmp_path):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "development")
+    monkeypatch.setenv("WALLET_DB_PATH", str(tmp_path / "wallet.sqlite3"))
+    monkeypatch.delenv("TURSO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TURSO_AUTH_TOKEN", raising=False)
+
+    with TestClient(create_app()) as client:
+        account = create_account(client)
+        assert get_balance(client, account) == 0

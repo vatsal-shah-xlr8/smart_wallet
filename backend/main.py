@@ -150,8 +150,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        vercel = db_path is None and os.environ.get("VERCEL") == "1"
-        if bool(url) != bool(token) or (vercel and not url):
+        hosted_vercel = (
+            db_path is None
+            and os.environ.get("VERCEL") == "1"
+            and os.environ.get("VERCEL_ENV") != "development"
+        )
+        if bool(url) != bool(token) or (hosted_vercel and not url):
             raise RuntimeError("Set both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN")
         store.initialize()
         yield
